@@ -1,0 +1,72 @@
+name: Refresh public suffix list
+
+on:
+  schedule:
+    - cron: "23 4 * * 1" # Mondays, 04:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: refresh-suffix-list
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BRANCH: bot/public-suffix-list
+      TITLE: "chore(suffix-list): update publicSuffixList.json"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test the tools
+        run: python3 -m unittest discover -s tools
+
+      - name: Download the list
+        run: >-
+          curl --fail --silent --show-error --location
+          --proto '=https' --proto-redir '=https'
+          --retry 3 --max-time 60 --max-filesize 5000000
+          --output "$RUNNER_TEMP/public_suffix_list.dat"
+          https://publicsuffix.org/list/public_suffix_list.dat
+
+      - name: Generate
+        run: python3 tools/gen.py "$RUNNER_TEMP/public_suffix_list.dat" "$RUNNER_TEMP/new.json"
+
+      # Every check has to happen here: a pull request opened with GITHUB_TOKEN
+      # does not start other workflows.
+      - name: Validate
+        run: >-
+          python3 tools/validate.py "$RUNNER_TEMP/new.json"
+          --current publicSuffixList.json
+          --dat "$RUNNER_TEMP/public_suffix_list.dat"
+          --summary "$RUNNER_TEMP/body.md"
+
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if cmp -s "$RUNNER_TEMP/new.json" publicSuffixList.json; then
+            echo "No change."
+            exit 0
+          fi
+          cp "$RUNNER_TEMP/new.json" publicSuffixList.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git commit -m "$TITLE" -- publicSuffixList.json
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+          # Ignore pull requests from forks that happen to use the same branch name.
+          number=$(gh pr list --head "$BRANCH" --base main --state open \
+            --json number,isCrossRepository \
+            --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --head "$BRANCH" --base main --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi
