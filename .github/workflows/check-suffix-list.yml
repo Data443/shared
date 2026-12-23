@@ -1,0 +1,29 @@
+name: Check public suffix list
+
+on:
+  pull_request:
+    paths:
+      - publicSuffixList.json
+      - tools/**
+      - .github/workflows/**
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the merge commit and its base
+          persist-credentials: false
+
+      - name: Test the tools
+        run: python3 -m unittest discover -s tools -v
+
+      - name: Validate publicSuffixList.json against the base branch
+        run: |
+          git show HEAD^1:publicSuffixList.json > "$RUNNER_TEMP/base.json"
+          python3 tools/validate.py publicSuffixList.json --current "$RUNNER_TEMP/base.json"
